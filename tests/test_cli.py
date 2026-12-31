@@ -323,3 +323,29 @@ def test_main_repl_execution(mock_stdin: MagicMock) -> None:
 
         with pytest.raises(SystemExit):
             cli.main()
+
+
+def test_repl_recovers_after_multiline_sql_error() -> None:
+    """A failed statement should not leak into the next query or its prompt."""
+    with patch("sys.argv", ["rdsline"]), patch("rdsline.cli.UI") as ui_class, patch(
+        "rdsline.settings.Settings"
+    ) as settings_class:
+        ui = ui_class.return_value
+        ui.get_command_input.side_effect = ["select", "bad;", "select 1;", EOFError()]
+        profile = settings_class.return_value
+        profile.get_current_profile.return_value = "local"
+        profile.connection.execute.side_effect = [ValueError("bad column"), "one row"]
+
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+
+        assert exit_info.value.code == 0
+        assert profile.connection.execute.call_args_list == [call("select bad;"), call("select 1;")]
+        assert ui.get_command_input.call_args_list == [
+            call("local> "),
+            call("|"),
+            call("local> "),
+            call("local> "),
+        ]
+        ui.display_error.assert_called_once_with("bad column")
+        ui.print.assert_called_once_with("one row")
